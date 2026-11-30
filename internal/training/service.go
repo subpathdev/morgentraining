@@ -16,10 +16,17 @@ type PlanCatalog interface {
 	CurrentVersion(ctx context.Context, planKey string) (PlanVersion, error)
 }
 
+// ExerciseCatalog reads the exercise library shared by all plans.
+type ExerciseCatalog interface {
+	// Exercises returns every exercise in the library, ordered by key.
+	Exercises(ctx context.Context) ([]Exercise, error)
+}
+
 // Repository is the storage the Service needs. Methods return ErrNotFound
 // (possibly wrapped) when the thing asked for doesn't exist.
 type Repository interface {
 	PlanCatalog
+	ExerciseCatalog
 
 	// Atomic runs fn in one transaction: all of fn's writes are kept, or none.
 	// The Repository passed to fn must be used inside fn instead of the outer one.
@@ -81,6 +88,50 @@ func (s *Service) Today() Date { return DateOf(s.now().In(s.loc)) }
 func (s *Service) HasPlans(ctx context.Context) (bool, error) { return s.repo.AnyPlan(ctx) }
 
 func (s *Service) People(ctx context.Context) ([]Person, error) { return s.repo.People(ctx) }
+
+// PersonPlan is a person together with the plan they follow on a day.
+type PersonPlan struct {
+	Person  Person
+	PlanKey string // "" if the person has no plan on that day
+}
+
+// Roster returns every person, in the order they were added, with the plan they follow on day.
+func (s *Service) Roster(ctx context.Context, day Date) ([]PersonPlan, error) {
+	people, err := s.repo.People(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PersonPlan, len(people))
+	for i, p := range people {
+		out[i] = PersonPlan{Person: p}
+		pv, err := s.repo.AssignedVersion(ctx, p.Key, day)
+		switch {
+		case errors.Is(err, ErrNotFound):
+		case err != nil:
+			return nil, err
+		default:
+			out[i].PlanKey = pv.PlanKey
+		}
+	}
+	return out, nil
+}
+
+// Stats returns the person's stats as of day.
+func (s *Service) Stats(ctx context.Context, personKey string, day Date) (Stats, error) {
+	if _, err := s.repo.Person(ctx, personKey); err != nil {
+		return Stats{}, err
+	}
+	days, err := s.repo.CompletedDays(ctx, personKey)
+	if err != nil {
+		return Stats{}, err
+	}
+	return ComputeStats(days, day), nil
+}
+
+// Exercises returns the exercise library shared by all plans, ordered by key.
+func (s *Service) Exercises(ctx context.Context) ([]Exercise, error) {
+	return s.repo.Exercises(ctx)
+}
 
 // Session returns the plan the person follows on day, in their language, and their stats.
 func (s *Service) Session(ctx context.Context, personKey string, day Date) (Session, error) {

@@ -323,3 +323,79 @@ func TestPlansListTheNewestVersionOfEach(t *testing.T) {
 		t.Fatalf("unknown plan: %v", err)
 	}
 }
+
+func TestRosterShowsEachPersonsPlanOnTheDay(t *testing.T) {
+	svc, c := newService(t, "2026-11-20")
+	seed(t, svc)
+	ctx := context.Background()
+	// Mariana is added without a plan (only possible through a people file without plan:).
+	importFile(t, svc, []byte("people:\n  - {key: mariana, name: Mariana, language: en}\n"))
+	c.set("2026-11-22")
+	importFile(t, svc, []byte("plan: short\nnames: {de: Kurz}\nblocks:\n  - names: {de: Nur Aufwärmen}\n    steps: [{exercise: warmup, seconds: 30}]\n"))
+	importFile(t, svc, []byte("people:\n  - {key: jan, name: Jan, language: de, plan: short}\n"))
+
+	cases := []struct {
+		day  string
+		want []string // plan per person, in the order they were added
+	}{
+		{"2026-11-21", []string{"morgen-5", ""}},
+		{"2026-11-22", []string{"short", ""}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.day, func(t *testing.T) {
+			roster, err := svc.Roster(ctx, mustDay(tc.day))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(roster) != 2 || roster[0].Person.Key != "jan" || roster[1].Person.Key != "mariana" {
+				t.Fatalf("roster: %+v", roster)
+			}
+			for i, want := range tc.want {
+				if roster[i].PlanKey != want {
+					t.Errorf("%s: plan %q, want %q", roster[i].Person.Key, roster[i].PlanKey, want)
+				}
+			}
+		})
+	}
+}
+
+func TestStatsWithoutLoadingThePlan(t *testing.T) {
+	svc, _ := newService(t, "2026-11-22")
+	seed(t, svc)
+	ctx := context.Background()
+	v := session(t, svc, "2026-11-22").Plan.VersionID
+	for _, day := range []string{"2026-11-20", "2026-11-21"} {
+		if _, err := svc.RecordRound(ctx, "jan", training.RoundInput{PlanVersionID: v, Date: mustDay(day), Completed: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := svc.Stats(ctx, "jan", mustDay("2026-11-22"))
+	if err != nil || st != (training.Stats{Streak: 2, TotalDays: 2}) {
+		t.Fatalf("stats: %+v, %v", st, err)
+	}
+	if st, _ := svc.Stats(ctx, "jan", mustDay("2026-11-24")); st.Streak != 0 {
+		t.Fatalf("a missed day ends the streak: %+v", st)
+	}
+	if _, err := svc.Stats(ctx, "nobody", mustDay("2026-11-22")); !errors.Is(err, training.ErrNotFound) {
+		t.Fatalf("unknown person: %v", err)
+	}
+}
+
+func TestExercisesListTheWholeLibrary(t *testing.T) {
+	svc, _ := newService(t, "2026-11-22")
+	seed(t, svc)
+	importFile(t, svc, []byte("plan: short\nnames: {de: Kurz}\nexercises:\n  - {key: a-jump, names: {de: Hampelmann}}\nblocks:\n  - names: {de: Nur Aufwärmen}\n    steps: [{exercise: warmup, seconds: 30}]\n"))
+	ex, err := svc.Exercises(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The new exercise is in the library although no plan uses it.
+	if len(ex) < 2 || ex[0].Key != "a-jump" || ex[0].Kind != training.KindExercise {
+		t.Fatalf("library: %+v", ex)
+	}
+	for i := 1; i < len(ex); i++ {
+		if ex[i-1].Key >= ex[i].Key {
+			t.Fatalf("not ordered by key: %s before %s", ex[i-1].Key, ex[i].Key)
+		}
+	}
+}

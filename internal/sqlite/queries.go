@@ -53,6 +53,23 @@ func (r *repo) HasExercise(ctx context.Context, key string) (bool, error) {
 	return r.exists(ctx, "SELECT 1 FROM exercise WHERE key = ?", key)
 }
 
+func (r *repo) Exercises(ctx context.Context) ([]training.Exercise, error) {
+	rows, err := r.q.QueryContext(ctx, "SELECT key, kind, names, cues, variants FROM exercise ORDER BY key")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }() // read-only query: a close error changes nothing
+	out := []training.Exercise{}
+	for rows.Next() {
+		var e exerciseRow
+		if err := rows.Scan(&e.Key, &e.Kind, &e.Names, &e.Cues, &e.Variants); err != nil {
+			return nil, err
+		}
+		out = append(out, e.toDomain())
+	}
+	return out, rows.Err()
+}
+
 func (r *repo) SaveExercise(ctx context.Context, e training.Exercise) error {
 	row := exerciseRowFrom(e)
 	_, err := r.q.ExecContext(ctx, `INSERT INTO exercise (key, kind, names, cues, variants) VALUES (?, ?, ?, ?, ?)
