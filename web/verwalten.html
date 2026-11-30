@@ -124,6 +124,7 @@ details summary{cursor:pointer;color:var(--soft);margin:8px 0}
   </div>
 </div>
 
+<script src="mcp.js"></script>
 <script>
 {
 const $=id=>document.getElementById(id);
@@ -132,34 +133,25 @@ const fmt=s=>Math.floor(s/60)+":"+String(s%60).padStart(2,"0")+" min";
 const LANGS={de:"Deutsch",en:"Englisch",pt:"Portugiesisch"};
 const KIND={exercise:"Übung",rest:"Pause",breath:"Atmen"};
 function today(){const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")}
-async function api(path,opt){
- const r=await fetch(path,opt);const j=await r.json().catch(()=>({}));
- if(!r.ok){const e=new Error(j.error||r.statusText);e.status=r.status;throw e}
- return {status:r.status,body:j};
-}
-const put=(path,body)=>api(path,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+// Everything on this page goes through the MCP tools at /mcp (see mcp.js and api/mcp-tools.json).
+const mcp=MCP.client("/mcp");
 // The server's messages are English and list every problem, separated by "; ".
 const problems=e=>e.message.replace(/^invalid input: /,"").split("; ").join("\n");
 function slug(s){return s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/ß/g,"ss").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,64)}
 function say(id,text,ok){const m=$(id);m.textContent=text;m.className="msg "+(ok?"ok":"err")}
 
 let PLANS=[];   // summaries
-let LIB={};     // exercise key -> ExerciseInput, from every plan
+let LIB={};     // exercise key -> exercise, the whole library
 let plan=null;  // the plan being edited (PlanInput)
 let planKey="",planVersion=0,dirty=false;
 
 // ---------- people ----------
 async function loadPeople(){
- const {body:people}=await api("/api/people");
- const rows=await Promise.all(people.map(async p=>{
-  let planOf="";
-  try{planOf=(await api(`/api/people/${encodeURIComponent(p.key)}/today?date=${today()}`)).body.plan.key}catch(e){}
-  return {...p,plan:planOf};
- }));
+ const {people:rows}=await mcp.call("list_people",{date:today()});
  $("people").innerHTML=rows.map(p=>`<tr data-key="${esc(p.key)}">
   <td><input data-f="name" value="${esc(p.name)}" aria-label="Name"></td>
   <td><select data-f="language" aria-label="Sprache">${langOptions(p.language)}</select></td>
-  <td><select data-f="plan" aria-label="Plan">${planOptions(p.plan)}</select></td>
+  <td><select data-f="plan" aria-label="Plan">${planOptions(p.plan||"")}</select></td>
   <td><button data-act="savePerson">Speichern</button></td></tr>`).join("");
 }
 function langOptions(sel){const l={...LANGS};if(sel&&!l[sel])l[sel]=sel;return Object.entries(l).map(([k,v])=>`<option value="${esc(k)}"${k===sel?" selected":""}>${esc(v)}</option>`).join("")}
@@ -168,7 +160,7 @@ $("people").addEventListener("click",async e=>{
  const b=e.target.closest("[data-act=savePerson]");if(!b)return;
  const tr=b.closest("tr"),f=n=>tr.querySelector(`[data-f=${n}]`).value.trim();
  if(!f("plan")){say("peopleMsg","Bitte einen Plan wählen.");return}
- try{await put(`/api/people/${encodeURIComponent(tr.dataset.key)}`,{name:f("name"),language:f("language"),plan:f("plan")});
+ try{await mcp.call("update_person",{key:tr.dataset.key,name:f("name"),language:f("language"),plan:f("plan")});
   say("peopleMsg",`${f("name")} gespeichert.`,true)}
  catch(err){say("peopleMsg",problems(err))}
 });
@@ -178,8 +170,8 @@ $("addBtn").addEventListener("click",async()=>{
  const name=$("newName").value.trim(),key=$("newKey").value.trim();
  if(!name||!/^[a-z0-9_-]{1,64}$/.test(key)){say("peopleMsg","Bitte Name und ein Kürzel aus Kleinbuchstaben, Ziffern, - oder _ angeben.");return}
  try{
-  const r=await put(`/api/people/${encodeURIComponent(key)}`,{name,language:$("newLang").value,plan:$("newPlan").value});
-  say("peopleMsg",r.status===201?`${name} hinzugefügt.`:`${name} gab es schon, die Angaben sind aktualisiert.`,true);
+  const r=await mcp.call("update_person",{key,name,language:$("newLang").value,plan:$("newPlan").value});
+  say("peopleMsg",r.created?`${name} hinzugefügt.`:`${name} gab es schon, die Angaben sind aktualisiert.`,true);
   $("newName").value="";$("newKey").value="";delete $("newKey").dataset.touched;
   await loadPeople();
  }catch(err){say("peopleMsg",problems(err))}
@@ -187,20 +179,18 @@ $("addBtn").addEventListener("click",async()=>{
 
 // ---------- plans ----------
 async function loadPlans(){
- PLANS=(await api("/api/plans")).body;
- // The exercise library: everything any plan uses.
- const details=await Promise.all(PLANS.map(p=>api(`/api/plans/${encodeURIComponent(p.key)}`).then(r=>r.body)));
- LIB={};details.forEach(d=>(d.plan.exercises||[]).forEach(ex=>LIB[ex.key]=ex));
+ const [{plans},{exercises}]=await Promise.all([mcp.call("list_plans"),mcp.call("list_exercises")]);
+ PLANS=plans;
+ LIB={};exercises.forEach(ex=>LIB[ex.key]=ex);
  $("planPick").innerHTML=PLANS.map(p=>`<option value="${esc(p.key)}">${esc(p.names.de||p.names.en||p.key)} (Version ${p.version}, ${fmt(p.totalSeconds)})</option>`).join("");
  $("newPlanFrom").innerHTML=`<option value="">leer</option>`+PLANS.map(p=>`<option value="${esc(p.key)}">${esc(p.names.de||p.key)}</option>`).join("");
  $("newPlan").innerHTML=planOptions(PLANS[0]&&PLANS[0].key);
  $("newLang").innerHTML=langOptions("de");
- return details;
 }
 async function openPlan(key){
  if(dirty&&!confirm("Ungespeicherte Änderungen verwerfen?")){$("planPick").value=planKey;return}
- const {body:d}=await api(`/api/plans/${encodeURIComponent(key)}`);
- d.plan.exercises.forEach(ex=>LIB[ex.key]=ex);
+ const d=await mcp.call("get_plan",{key});
+ (d.plan.exercises||[]).forEach(ex=>LIB[ex.key]=ex);
  startEditing(key,d.version,d.plan);
 }
 function startEditing(key,version,p){
@@ -313,7 +303,7 @@ $("save").addEventListener("click",async()=>{
  if(bad.length){say("planMsg",bad.join("\n"));return}
  $("save").disabled=true;
  try{
-  const {body:r}=await put(`/api/plans/${encodeURIComponent(planKey)}`,body);
+  const r=await mcp.call("update_plan",{key:planKey,plan:body});
   dirty=false;
   say("planMsg",r.changed?`Gespeichert als Version ${r.version}. Wer diesem Plan folgt, bekommt sie beim nächsten Öffnen.`:"Keine Änderung, nichts gespeichert.",true);
   await loadPlans();await loadPeople();
@@ -332,7 +322,7 @@ $("newPlanOk").addEventListener("click",async()=>{
  if(dirty&&!confirm("Ungespeicherte Änderungen verwerfen?"))return;
  let p={names:{de:key},blocks:[{names:{de:"Aufwärmen"},steps:[{exercise:Object.keys(LIB)[0]||"",seconds:60}]}]};
  const from=$("newPlanFrom").value;
- if(from){const {body:d}=await api(`/api/plans/${encodeURIComponent(from)}`);p=d.plan;p.names={de:(d.plan.names.de||key)+" (Kopie)"};delete p.createdBy}
+ if(from){const d=await mcp.call("get_plan",{key:from});p=d.plan;p.names={de:(d.plan.names.de||key)+" (Kopie)"};delete p.createdBy}
  $("newPlanRow").hidden=true;$("newPlanKey").value="";
  if(![...$("planPick").options].some(o=>o.value===key))$("planPick").add(new Option(`${key} (neu)`,key));
  startEditing(key,0,p);
