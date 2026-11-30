@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // TestEndToEnd wires the real pieces together: embedded seed, SQLite, service,
@@ -125,8 +127,117 @@ func TestEndToEnd(t *testing.T) {
 	}
 	b, _ = io.ReadAll(manage.Body)
 	manage.Body.Close()
-	if manage.StatusCode != 200 || !bytes.Contains(b, []byte("/api/plans")) || bytes.Contains(b, []byte("https://")) {
+	if manage.StatusCode != 200 || !bytes.Contains(b, []byte("mcp.js")) || bytes.Contains(b, []byte("https://")) {
 		t.Fatalf("the manage page must be served and load nothing from outside: %d", manage.StatusCode)
+	}
+}
+
+// TestEndToEndOverMCP runs the tools through the real app over Streamable HTTP,
+// mixed with the REST API: both transports see the same data, and a plan read
+// with one and saved with the other is not a new version.
+func TestEndToEndOverMCP(t *testing.T) {
+	ctx := context.Background()
+	a, err := newApp(config{
+		DBPath:   filepath.Join(t.TempDir(), "e2e.db"),
+		TimeZone: "UTC",
+		Stdout:   io.Discard,
+		Stderr:   io.Discard,
+		Now:      func() time.Time { return time.Date(2026, 11, 22, 6, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }()
+	h, err := a.handler(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "e2e", Version: "0"}, nil).
+		Connect(ctx, &mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cs.Close() }()
+	call := func(tool string, args any, out any) {
+		t.Helper()
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			t.Fatalf("%s: %v", tool, err)
+		}
+		if res.IsError {
+			t.Fatalf("%s: %s", tool, res.Content[0].(*mcp.TextContent).Text)
+		}
+		data, _ := json.Marshal(res.StructuredContent)
+		if err := json.Unmarshal(data, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var people struct {
+		People []struct{ Key, Plan string } `json:"people"`
+	}
+	call("list_people", map[string]any{}, &people)
+	if len(people.People) != 1 || people.People[0].Key != "jan" || people.People[0].Plan != "morgen-5" {
+		t.Fatalf("seeded people: %+v", people)
+	}
+
+	var plan struct {
+		Version int            `json:"version"`
+		Plan    map[string]any `json:"plan"`
+	}
+	call("get_plan", map[string]any{"key": "morgen-5"}, &plan)
+	var saved struct {
+		Version int  `json:"version"`
+		Changed bool `json:"changed"`
+	}
+	call("update_plan", map[string]any{"key": "morgen-5", "plan": plan.Plan}, &saved)
+	if saved.Changed || saved.Version != 1 {
+		t.Fatalf("saving the seeded plan back unchanged: %+v", saved)
+	}
+	// The same plan through REST is unchanged too: both transports map to the same content.
+	var rest struct {
+		Plan json.RawMessage `json:"plan"`
+	}
+	get(t, srv.URL+"/api/plans/morgen-5", &rest)
+	if code, out := putJSON(t, srv.URL+"/api/plans/morgen-5", string(rest.Plan)); code != 200 || out["changed"] != false {
+		t.Fatalf("REST save after MCP: %d %v", code, out)
+	}
+	blocks := plan.Plan["blocks"].([]any)
+	blocks[1].(map[string]any)["steps"].([]any)[0].(map[string]any)["seconds"] = 90
+	call("update_plan", map[string]any{"key": "morgen-5", "plan": plan.Plan}, &saved)
+	if !saved.Changed || saved.Version != 2 {
+		t.Fatalf("saving a changed plan: %+v", saved)
+	}
+
+	var today struct {
+		Plan struct {
+			VersionID    int64 `json:"versionId"`
+			TotalSeconds int   `json:"totalSeconds"`
+		} `json:"plan"`
+	}
+	call("today_plan", map[string]any{"person": "jan"}, &today)
+	if today.Plan.TotalSeconds != 330 {
+		t.Fatalf("today after the change: %+v", today.Plan)
+	}
+	var st struct {
+		Streak    int  `json:"streak"`
+		DoneToday bool `json:"doneToday"`
+	}
+	call("log_round", map[string]any{"person": "jan", "planVersionId": today.Plan.VersionID, "date": "2026-11-22", "completed": true}, &st)
+	call("streak", map[string]any{"person": "jan"}, &st)
+	if st.Streak != 1 || !st.DoneToday {
+		t.Fatalf("streak after a round over MCP: %+v", st)
+	}
+	// ... and the REST API sees the round.
+	var sess struct {
+		Stats struct{ Streak int } `json:"stats"`
+	}
+	get(t, srv.URL+"/api/people/jan/today", &sess)
+	if sess.Stats.Streak != 1 {
+		t.Fatalf("REST after a round over MCP: %+v", sess)
 	}
 }
 
