@@ -1,6 +1,6 @@
 # Morgentraining
 
-A short morning workout timer for the family: a sun ring that fills block by block, with tones, vibration, rests, and the screen kept on. Each person has their own plan and their own streak. One small Go service serves the page and a JSON API and keeps everything in a single SQLite file.
+A short morning workout timer for the family: a sun ring that fills block by block, with tones, vibration, rests, and the screen kept on. Each person has their own plan and their own streak. One small Go service serves the page, a JSON API and an MCP endpoint, and keeps everything in a single SQLite file.
 
 It is meant for a home network. There is **no login**: anyone who can reach the page can pick any person, and anyone who can reach the API can add or change people and plans. Put it behind something that limits access (a LAN-only gateway, later an OIDC proxy).
 
@@ -21,7 +21,7 @@ The page **Verwalten** (`/verwalten.html`, linked from the start page and next t
 - add exercises to the shared library
 - start a new plan from an existing one
 
-Saving a changed plan creates a new version; saving without a change does nothing. Like the rest of the page it has no login: anyone who can reach it can change people and plans. Its labels are German; error messages from the server are English.
+It talks to the server through the MCP tools at `/mcp` (see [MCP](#mcp)), not the REST API. Saving a changed plan creates a new version; saving without a change does nothing. Like the rest of the page it has no login: anyone who can reach it can change people and plans. Its labels are German; error messages from the server are English.
 
 ## Plans
 
@@ -91,6 +91,36 @@ go generate ./... && go test ./...
 
 If the server can't be reached when a round ends, the page keeps the round in the browser and sends it on the next load.
 
+## MCP
+
+The service is also an [MCP](https://modelcontextprotocol.io) server at `/mcp` (Streamable HTTP, JSON responses, sessions closed after an hour idle). It offers the same capabilities as the REST API as task-shaped tools, for Claude and other agents and for the Verwalten page. It is an experiment with MCP as a first-class transport: the Verwalten page uses only MCP, the training page still uses REST, and REST stays until a follow-up decision.
+
+| Tool | What it does |
+| :--- | :--- |
+| `list_people` | Everyone, with their language and the plan they follow on a day |
+| `update_person` | Add a person, or change their name, language or plan |
+| `list_plans` | All plans with their newest version and length |
+| `get_plan` | The newest version of a plan, in the form `update_plan` takes |
+| `update_plan` | Create a plan or save a new version (same rules as the import) |
+| `list_exercises` | The exercise library shared by all plans |
+| `today_plan` | A person's plan for a day, in their language, with their stats |
+| `log_round` | Record a round |
+| `streak` | A person's streak, total days and whether the day is done |
+
+The contract is [`api/mcp-tools.json`](api/mcp-tools.json), the `tools/list` result with every tool's name, description and input and output schema. The schemas come from the wire types in [`internal/mcpapi`](internal/mcpapi), and a test fails when the registered tools differ from the file. After an intended change, regenerate it and review the diff:
+
+```bash
+go test ./internal/mcpapi -run TestToolsMatchSnapshot -update
+```
+
+The server checks every input against the tool's input schema and every output against its output schema. A broken rule or an unknown key is a tool error (`isError: true`) with the same message the REST API gives; other failures are logged and reported as `internal error`. Each call is logged with its tool name and duration. Browser requests from other origins are refused.
+
+Try it with [MCP Inspector](https://github.com/modelcontextprotocol/inspector) (transport "Streamable HTTP", URL `http://127.0.0.1:8080/mcp`):
+
+```bash
+npx @modelcontextprotocol/inspector
+```
+
 ## Code layout
 
 ```mermaid
@@ -98,6 +128,8 @@ flowchart LR
     main["cmd/morgentraining"] --> httpapi
     main --> sqlite
     main --> importer
+    main --> mcpapi
+    mcpapi["internal/mcpapi"] -->|"Domain interface"| training
     importer["internal/importer"] -->|"PlanStore interface"| training
     importer --> planfile
     httpapi["internal/httpapi"] --> oapi["internal/httpapi/oapi"]
@@ -114,14 +146,15 @@ flowchart LR
 | [`internal/importer`](internal/importer) | Turns plan and people files into service calls, for the `import` command and for seeding an empty database. Depends on a small `PlanStore` interface. |
 | [`internal/httpapi`](internal/httpapi) | HTTP handlers. They depend only on the `Domain` interface (the small `Trainer`, `PeopleEditor` and `PlanEditor` interfaces composed) and map between domain and wire types. |
 | [`internal/httpapi/oapi`](internal/httpapi/oapi) | Generated from the spec. Not edited by hand. |
-| [`cmd/morgentraining`](cmd/morgentraining) | Wiring: an `app` struct holds the parts, and `serve`, `import` and `backup` are its methods. |
+| [`internal/mcpapi`](internal/mcpapi) | MCP tools over Streamable HTTP. Like `httpapi`, it depends only on its own `Domain` interface (`Trainer`, `PeopleEditor`, `PlanEditor`) and maps between domain and its own wire types (`wire.go`), whose JSON schemas are the published contract. |
+| [`cmd/morgentraining`](cmd/morgentraining) | Wiring: an `app` struct holds the parts, and `serve`, `import` and `backup` are its methods. `/mcp` goes to `mcpapi`, everything else to `httpapi`. |
 
 Two rules keep the layers independent:
 
-- **Each outer layer owns its types and maps them.** The HTTP JSON types (`oapi`), the YAML documents (`planfile`) and the database rows (`sqlite/rows.go`) are separate types with explicit mapping to and from the domain. The API, the file format and the stored format can each change without touching the domain, and the other way round. The domain types are the shared core and are not copied.
-- **Layers talk through interfaces.** The consumer defines what it needs: `httpapi.Trainer`, `httpapi.PeopleEditor`, `httpapi.PlanEditor` and `importer.PlanStore` (implemented by `training.Service`) and `training.Repository`. An implementation package can export an interface that embeds those and keep its struct unexported, like `sqlite.DB`, so nothing outside depends on its internals. A new capability gets a new or composed interface rather than growing an existing one.
+- **Each outer layer owns its types and maps them.** The HTTP JSON types (`oapi`), the MCP wire types (`mcpapi`), the YAML documents (`planfile`) and the database rows (`sqlite/rows.go`) are separate types with explicit mapping to and from the domain. The API, the file format and the stored format can each change without touching the domain, and the other way round. The domain types are the shared core and are not copied.
+- **Layers talk through interfaces.** The consumer defines what it needs: `httpapi.Trainer`, `httpapi.PeopleEditor`, `httpapi.PlanEditor`, the interfaces of the same names in `mcpapi`, and `importer.PlanStore` (implemented by `training.Service`) and `training.Repository`. An implementation package can export an interface that embeds those and keep its struct unexported, like `sqlite.DB`, so nothing outside depends on its internals. A new capability gets a new or composed interface rather than growing an existing one.
 
-Tests follow the same split: pure rules are table-tested; handlers and the importer are tested against fakes (with every HTTP response checked against the spec); the stored format is pinned in the SQLite tests; the service is tested against a real SQLite file, and one end-to-end test wires everything together.
+Tests follow the same split: pure rules are table-tested; handlers, tools and the importer are tested against fakes (with every HTTP response checked against the spec and every tool output against its schema); the stored format is pinned in the SQLite tests; the service is tested against a real SQLite file, and end-to-end tests wire everything together, over REST and over MCP.
 
 ## Container
 
