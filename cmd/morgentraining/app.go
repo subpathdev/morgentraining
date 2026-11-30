@@ -8,10 +8,12 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"time"
 
 	"github.com/subpathdev/morgentraining/internal/httpapi"
 	"github.com/subpathdev/morgentraining/internal/importer"
+	"github.com/subpathdev/morgentraining/internal/mcpapi"
 	"github.com/subpathdev/morgentraining/internal/sqlite"
 	"github.com/subpathdev/morgentraining/internal/training"
 	"github.com/subpathdev/morgentraining/seed"
@@ -55,12 +57,32 @@ func newApp(cfg config) (*app, error) {
 
 func (a *app) Close() error { return a.store.Close() }
 
-// handler seeds an empty database and returns the HTTP handler.
+// handler seeds an empty database and returns the HTTP handler: the MCP
+// endpoint at /mcp, and the page, REST API and health check for everything else.
 func (a *app) handler(ctx context.Context) (http.Handler, error) {
 	if err := a.importer.SeedIfEmpty(ctx, seed.Files); err != nil {
 		return nil, err
 	}
-	return httpapi.New(a.svc, httpapi.Options{Static: web.Files, Logger: a.log})
+	rest, err := httpapi.New(a.svc, httpapi.Options{Static: web.Files, Logger: a.log})
+	if err != nil {
+		return nil, err
+	}
+	mcp, err := mcpapi.New(a.svc, mcpapi.Options{Version: version(), Logger: a.log})
+	if err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", mcp)
+	mux.Handle("/", rest)
+	return mux, nil
+}
+
+// version is the module version the binary was built from, or "dev".
+func version() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
 }
 
 // serve runs the HTTP server until ctx is cancelled, then shuts it down gracefully.
