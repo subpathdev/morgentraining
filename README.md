@@ -199,3 +199,7 @@ morgentraining backup -db /data/morgentraining.db /backup/morgentraining-$(date 
 go generate ./...   # only after changing api/openapi.yaml
 go vet ./... && go test ./...
 ```
+
+## License
+
+Apache 2.0, see [LICENSE](LICENSE).
