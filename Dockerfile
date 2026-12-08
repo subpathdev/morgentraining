@@ -1,5 +1,5 @@
 # Static binary (pure-Go SQLite, no CGO) on distroless: no shell, runs as non-root (uid 65532).
-FROM golang:1.27.4 AS build
+FROM golang:1.27.5 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
