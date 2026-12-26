@@ -12,6 +12,10 @@ metadata:
   annotations:
     github.com/project-slug: subpathdev/morgentraining
   tags: [go, sqlite]
+  links:
+    - url: https://morgen.home.subpath.de
+      title: Morgentraining
+      type: tool
 spec:
   type: service
   lifecycle: production
