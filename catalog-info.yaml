@@ -11,6 +11,7 @@ metadata:
     browser, through the JSON API or over MCP.
   annotations:
     github.com/project-slug: subpathdev/morgentraining
+    backstage.io/techdocs-ref: dir:.
   tags: [go, sqlite]
   links:
     - url: https://morgen.home.subpath.de
