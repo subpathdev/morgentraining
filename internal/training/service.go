@@ -27,6 +27,7 @@ type ExerciseCatalog interface {
 type Repository interface {
 	PlanCatalog
 	ExerciseCatalog
+	AccountStore
 
 	// Atomic runs fn in one transaction: all of fn's writes are kept, or none.
 	// The Repository passed to fn must be used inside fn instead of the outer one.

@@ -6,6 +6,9 @@
 //
 // Settings can also come from the environment: MT_ADDR, MT_DB and MT_TZ
 // (the time zone that decides which day "today" is, default Europe/Berlin).
+// serve also reads MT_MCP_ADDR, MT_ACCOUNTS and the login: MT_AUTH_MODE
+// (none or oidc), MT_OIDC_ISSUER, MT_OIDC_CLIENT_ID, MT_OIDC_CLIENT_SECRET
+// (empty for a public client), MT_OIDC_GROUP and MT_PUBLIC_URL.
 package main
 
 import (
@@ -18,6 +21,8 @@ import (
 	"os/signal"
 	"syscall"
 	_ "time/tzdata" // the container image has no zoneinfo
+
+	"github.com/subpathdev/morgentraining/internal/auth"
 )
 
 func main() {
@@ -47,9 +52,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	dbPath := fl.String("db", env("MT_DB", "morgentraining.db"), "SQLite file (MT_DB)")
 
 	var command func(*app) error
+	configure := func(*config) error { return nil } // only serve has more to read
 	switch cmd {
 	case "serve":
 		addr := fl.String("addr", env("MT_ADDR", ":8080"), "listen address (MT_ADDR)")
+		mcpAddr := fl.String("mcp-addr", env("MT_MCP_ADDR", ""), "second port with only /mcp, for gateways (MT_MCP_ADDR)")
+		configure = func(c *config) error {
+			c.MCPAddr, c.Accounts = *mcpAddr, os.Getenv("MT_ACCOUNTS")
+			if c.MCPAddr == *addr {
+				return errors.New("MT_ADDR and MT_MCP_ADDR must differ")
+			}
+			var err error
+			c.Login, err = loginConfig(os.Getenv)
+			return err
+		}
 		command = func(a *app) error { return a.serve(ctx, *addr) }
 	case "import":
 		command = func(a *app) error {
@@ -72,17 +88,46 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err := fl.Parse(args); err != nil {
 		return errUsage
 	}
-	a, err := newApp(config{
+	cfg := config{
 		DBPath:   *dbPath,
 		TimeZone: env("MT_TZ", "Europe/Berlin"),
 		Stdout:   stdout,
 		Stderr:   stderr,
-	})
+	}
+	if err := configure(&cfg); err != nil {
+		return err
+	}
+	a, err := newApp(cfg)
 	if err != nil {
 		return err
 	}
 	defer a.Close()
 	return command(a)
+}
+
+// loginConfig reads the login from the environment; nil means no login.
+func loginConfig(getenv func(string) string) (*auth.Config, error) {
+	switch mode := getenv("MT_AUTH_MODE"); mode {
+	case "", "none":
+		return nil, nil
+	case "oidc":
+	default:
+		return nil, fmt.Errorf("MT_AUTH_MODE %q must be oidc or none", mode)
+	}
+	group := getenv("MT_OIDC_GROUP")
+	if group == "" {
+		group = "private"
+	}
+	c := &auth.Config{
+		Issuer: getenv("MT_OIDC_ISSUER"), ClientID: getenv("MT_OIDC_CLIENT_ID"), ClientSecret: getenv("MT_OIDC_CLIENT_SECRET"),
+		PublicURL: getenv("MT_PUBLIC_URL"), Group: group,
+	}
+	for name, v := range map[string]string{"MT_OIDC_ISSUER": c.Issuer, "MT_OIDC_CLIENT_ID": c.ClientID, "MT_PUBLIC_URL": c.PublicURL} {
+		if v == "" {
+			return nil, fmt.Errorf("%s is required with MT_AUTH_MODE=oidc", name)
+		}
+	}
+	return c, nil
 }
 
 func env(key, def string) string {

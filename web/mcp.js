@@ -22,7 +22,10 @@ const MCP = (() => {
         "MCP-Protocol-Version": PROTOCOL,
       };
       if (sid) headers["Mcp-Session-Id"] = sid;
-      return fetch(url, { method: "POST", headers, body: JSON.stringify(msg) });
+      const r = await fetch(url, { method: "POST", headers, body: JSON.stringify(msg) });
+      // The service has a login and there is no session (any more): sign in and come back.
+      if (r.status === 401) location.assign("/auth/login?return_to=" + encodeURIComponent(location.pathname + location.search));
+      return r;
     }
 
     async function fail(r) {

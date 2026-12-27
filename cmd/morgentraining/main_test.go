@@ -33,14 +33,14 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	if _, err := a.handler(ctx); err != nil { // first start seeds
+	if _, err := a.handlers(ctx); err != nil { // first start seeds
 		t.Fatal(err)
 	}
-	h, err := a.handler(ctx) // second start: seeding is a no-op
+	hs, err := a.handlers(ctx) // second start: seeding is a no-op
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(h)
+	srv := httptest.NewServer(hs.web)
 	defer srv.Close()
 
 	var sess struct {
@@ -148,11 +148,11 @@ func TestEndToEndOverMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = a.Close() }()
-	h, err := a.handler(ctx)
+	hs, err := a.handlers(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(h)
+	srv := httptest.NewServer(hs.web)
 	defer srv.Close()
 
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "e2e", Version: "0"}, nil).

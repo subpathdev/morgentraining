@@ -19,6 +19,34 @@ persistence:
 service:
   port: 8080
 
+# Who may use the service. "none": anyone who reaches it can do everything.
+# "oidc": the page, API and /mcp need a login at your identity provider, and
+# everybody sees only their own person (plans are shared).
+auth:
+  mode: none # none | oidc
+  oidc:
+    # e.g. https://id.example.org
+    issuer: ""
+    clientID: ""
+    # Empty for a public client (PKCE only). Else the Secret holding the client secret.
+    clientSecretName: ""
+    clientSecretKey: client-secret
+    # Where the page is reached; register <publicURL>/auth/callback as callback URL.
+    publicURL: ""
+    # Only members of this group may sign in.
+    group: private
+  # Which account is which person that already exists: "<person key>: <subject>".
+  # Do this before the first sign-in, or their history stays with nobody.
+  accounts: {}
+
+# A second port that serves only /mcp and takes the caller's account from the
+# header X-Authenticated-Subject, for gateways that have checked the caller's
+# token. Whoever can connect to it is any account: restrict it to the gateways
+# with a NetworkPolicy.
+gatewayPort:
+  enabled: false
+  port: 8081
+
 # Gateway API route. HTTPS is needed for the page to keep a phone's screen on.
 httpRoute:
   enabled: false

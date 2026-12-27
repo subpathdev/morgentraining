@@ -149,6 +149,26 @@ func (h *handlers) GetHealth(context.Context, oapi.GetHealthRequestObject) (oapi
 	return oapi.GetHealth200TextResponse("ok\n"), nil
 }
 
+// GetMe answers who is signed in. Without a login there is nobody, and the page
+// asks who trains.
+func (h *handlers) GetMe(ctx context.Context, _ oapi.GetMeRequestObject) (oapi.GetMeResponseObject, error) {
+	key, ok := training.SignedInPerson(ctx)
+	if !ok {
+		return oapi.GetMe404JSONResponse{NotFoundJSONResponse: oapi.NotFoundJSONResponse{Error: "nobody is signed in"}}, nil
+	}
+	people, err := h.svc.People(ctx)
+	if err != nil {
+		h.log.Error("who is signed in", "err", err)
+		return oapi.GetMe500JSONResponse{InternalErrorJSONResponse: internalError}, nil
+	}
+	for _, p := range people {
+		if p.Key == key {
+			return oapi.GetMe200JSONResponse(toPerson(p)), nil
+		}
+	}
+	return oapi.GetMe404JSONResponse{NotFoundJSONResponse: oapi.NotFoundJSONResponse{Error: "nobody is signed in"}}, nil
+}
+
 func (h *handlers) ListPeople(ctx context.Context, _ oapi.ListPeopleRequestObject) (oapi.ListPeopleResponseObject, error) {
 	people, err := h.svc.People(ctx)
 	if err != nil {
@@ -166,6 +186,8 @@ func (h *handlers) PutPerson(ctx context.Context, req oapi.PutPersonRequestObjec
 	in := fromPersonInput(req.Key, *req.Body)
 	created, err := h.svc.SavePerson(ctx, in)
 	switch {
+	case errors.Is(err, training.ErrForbidden):
+		return oapi.PutPerson403JSONResponse{ForbiddenJSONResponse: oapi.ForbiddenJSONResponse{Error: err.Error()}}, nil
 	case errors.Is(err, training.ErrInvalid):
 		return oapi.PutPerson400JSONResponse{BadRequestJSONResponse: oapi.BadRequestJSONResponse{Error: err.Error()}}, nil
 	case err != nil:
@@ -225,6 +247,8 @@ func (h *handlers) GetToday(ctx context.Context, req oapi.GetTodayRequestObject)
 	}
 	sess, err := h.svc.Session(ctx, req.Key, day)
 	switch {
+	case errors.Is(err, training.ErrForbidden):
+		return oapi.GetToday403JSONResponse{ForbiddenJSONResponse: oapi.ForbiddenJSONResponse{Error: err.Error()}}, nil
 	case errors.Is(err, training.ErrNotFound):
 		return oapi.GetToday404JSONResponse{NotFoundJSONResponse: oapi.NotFoundJSONResponse{Error: err.Error()}}, nil
 	case err != nil:
@@ -237,6 +261,8 @@ func (h *handlers) GetToday(ctx context.Context, req oapi.GetTodayRequestObject)
 func (h *handlers) AddRound(ctx context.Context, req oapi.AddRoundRequestObject) (oapi.AddRoundResponseObject, error) {
 	st, err := h.svc.RecordRound(ctx, req.Key, fromRoundInput(*req.Body))
 	switch {
+	case errors.Is(err, training.ErrForbidden):
+		return oapi.AddRound403JSONResponse{ForbiddenJSONResponse: oapi.ForbiddenJSONResponse{Error: err.Error()}}, nil
 	case errors.Is(err, training.ErrNotFound):
 		return oapi.AddRound404JSONResponse{NotFoundJSONResponse: oapi.NotFoundJSONResponse{Error: err.Error()}}, nil
 	case errors.Is(err, training.ErrInvalid):

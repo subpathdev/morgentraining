@@ -55,9 +55,6 @@ var _ Domain = (*training.Service)(nil)
 type Options struct {
 	Version string       // reported as serverInfo.version; "dev" if empty
 	Logger  *slog.Logger // nil discards logs
-	// SessionTimeout closes sessions idle for this long; zero means 1 hour.
-	// A client whose session is gone gets 404 and initializes again.
-	SessionTimeout time.Duration
 }
 
 // maxBody limits one JSON-RPC message; a plan with all its exercises is a few KB.
@@ -74,14 +71,13 @@ func New(svc Domain, opts Options) (http.Handler, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	timeout := opts.SessionTimeout
-	if timeout == 0 {
-		timeout = time.Hour
-	}
 	srv := newServer(svc, opts.Version, log)
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
-		JSONResponse:   true,
-		SessionTimeout: timeout,
+		JSONResponse: true,
+		// No sessions: the SDK runs a session's tool calls with the context of
+		// its first request, so a session would keep the identity of whoever
+		// opened it. Without, every call is checked on its own.
+		Stateless: true,
 	})
 	// Same-origin pages and non-browser clients only: a page on another origin
 	// must not change plans through a family member's browser.
@@ -99,7 +95,7 @@ Plans are versioned: saving changed content creates a new version, and rounds ke
 Typical flows: "how is my streak?" -> streak. "What do I train today?" -> today_plan.
 "Make the wall sit 60 s" -> get_plan, change the steps' seconds, update_plan with the whole plan.
 "Mariana should do the short plan" -> list_people, then update_person.
-Texts are given per language code (de, en, ...). There is no login: anyone who can reach the service can change people and plans.`
+Texts are given per language code (de, en, ...). Where the service has a login, you see and change only your own person (list_people returns just that one); plans are shared.`
 
 func newServer(svc Domain, version string, log *slog.Logger) *mcp.Server {
 	if version == "" {
@@ -149,11 +145,11 @@ func (e *inputError) Error() string { return "invalid input: " + e.msg }
 func invalidInput(msg string) error { return &inputError{msg: msg} }
 
 // toolError turns an error into what the client sees as the tool's error text.
-// Rule violations and unknown keys are the caller's to fix, so they keep their
+// Rule violations, unknown keys and missing rights are the caller's to fix, so they keep their
 // message; anything else is logged and reported as "internal error".
 func (t *tools) toolError(tool string, err error) error {
 	var in *inputError
-	if errors.Is(err, training.ErrInvalid) || errors.Is(err, training.ErrNotFound) || errors.As(err, &in) {
+	if errors.Is(err, training.ErrInvalid) || errors.Is(err, training.ErrNotFound) || errors.Is(err, training.ErrForbidden) || errors.As(err, &in) {
 		return err
 	}
 	t.log.Error("mcp tool failed", "tool", tool, "err", err.Error())

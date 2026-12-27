@@ -118,7 +118,7 @@ li .d{font-size:14px;color:var(--soft);white-space:nowrap;padding-top:4px}
 <script>
 {
 const T={
- de:{who:"Wer trainiert?",switch:"Wechseln",ready:"Bereit?",soon:"Gleich geht's los",getReady:"Mach dich bereit",morning:"Guten Morgen",
+ de:{who:"Wer trainiert?",switch:"Wechseln",logout:"Abmelden",signedOut:"Du bist abgemeldet.",signIn:"Anmelden",logoutFailed:"Abmelden ging nicht. Bist du im WLAN zu Hause?",ready:"Bereit?",soon:"Gleich geht's los",getReady:"Mach dich bereit",morning:"Guten Morgen",
   first:"Als Erstes: ",next:"Danach: ",nextDone:"Danach: geschafft",shake:"Stell dich hin, schüttle kurz die Arme aus.",
   intro:n=>`${n} ${n===1?"Übung":"Übungen"}. Tippe auf Start.`,pause:"Pause",recover:"Kurz erholen",exOf:(a,b)=>`Übung ${a} von ${b}`,
   in:"Einatmen … tief durch die Nase",out:"Ausatmen … langsam durch den Mund",done:"Geschafft",strong:"Starker Start in den Tag",
@@ -129,7 +129,7 @@ const T={
   restNote:"Die neue Pausenlänge gilt ab der nächsten Runde.",tip:"Leertaste startet und pausiert. Lass den Bildschirm an, damit der Timer weiterläuft.",
   back:"Zurück zur vorherigen Übung",skip:"Zur nächsten Übung",min:"Min",offline:"Runde lokal gemerkt, sie wird später übertragen.",
   noServer:"Server nicht erreichbar. Bist du im WLAN zu Hause?",noPlan:"Für dich ist heute kein Plan eingetragen.",manage:"Personen und Pläne verwalten",manage2:"Verwalten"},
- en:{who:"Who's training?",switch:"Switch",ready:"Ready?",soon:"Here we go",getReady:"Get ready",morning:"Good morning",
+ en:{who:"Who's training?",switch:"Switch",logout:"Sign out",signedOut:"You are signed out.",signIn:"Sign in",logoutFailed:"Could not sign out. Are you on the home Wi-Fi?",ready:"Ready?",soon:"Here we go",getReady:"Get ready",morning:"Good morning",
   first:"First: ",next:"Next: ",nextDone:"Next: done",shake:"Stand up and shake out your arms.",
   intro:n=>`${n} ${n===1?"exercise":"exercises"}. Tap Start.`,pause:"Rest",recover:"Catch your breath",exOf:(a,b)=>`Exercise ${a} of ${b}`,
   in:"Breathe in … deeply through your nose",out:"Breathe out … slowly through your mouth",done:"Done",strong:"A strong start to the day",
@@ -141,6 +141,8 @@ const T={
   back:"Back to the previous exercise",skip:"Next exercise",min:"min",offline:"Round kept on this device; it will be sent later.",
   noServer:"Can't reach the server. Are you on the home Wi-Fi?",noPlan:"There is no plan for you today.",manage:"Manage people and plans",manage2:"Manage"}};
 let L=T.de;
+let ME=null; // the signed-in person; null if the service has no login
+function signIn(){location.assign("/auth/login?return_to="+encodeURIComponent(location.pathname))}
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt=s=>Math.floor(s/60)+":"+String(s%60).padStart(2,"0");
@@ -166,7 +168,7 @@ function showStreak(st){
 function applyLang(lang){
  L=T[lang]||T.de;document.documentElement.lang=T[lang]?lang:"de";
  const set=(id,t)=>$(id).textContent=t;
- set("pickTitle",L.who);set("switch",L.switch);set("manage",L.manage);set("manage2",L.manage2);set("tSound",L.sound);set("tVib",L.vib);set("tPrep",L.prep);set("tRest",L.rest);set("tNone",L.none);
+ set("pickTitle",L.who);set("switch",ME?L.logout:L.switch);set("manage",L.manage);set("manage2",L.manage2);set("tSound",L.sound);set("tVib",L.vib);set("tPrep",L.prep);set("tRest",L.rest);set("tNone",L.none);
  set("tVol",L.vol);set("tVolN",L.volN);set("tVolL",L.volL);set("tVolXL",L.volXL);set("restNote",L.restNote);set("tip",L.tip);
  $("back").setAttribute("aria-label",L.back);$("skip").setAttribute("aria-label",L.skip);
 }
@@ -269,7 +271,7 @@ async function flush(){
  const q=store.get("pending",[]);if(!q.length)return null;
  const rest=[];let last=null;
  for(const r of q){try{last=await api(`/api/people/${encodeURIComponent(r.person)}/rounds`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(r.body)})}
-  catch(e){if(e.status&&e.status<500)continue;rest.push(r)}} // 4xx: drop, it will never succeed
+  catch(e){if(e.status&&e.status<500&&e.status!==401&&e.status!==403)continue;rest.push(r)}} // other 4xx: drop, it will never succeed. 401/403: kept until that person is signed in
  rest.length?store.set("pending",rest):store.del("pending");
  return rest.length?null:last;
 }
@@ -287,7 +289,7 @@ async function pickScreen(msg){
  try{const ppl=await api("/api/people");
   $("people").innerHTML=ppl.map(p=>`<button data-key="${esc(p.key)}">${esc(p.name)}</button>`).join("");
   $("people").querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{store.set("person",b.dataset.key);load(b.dataset.key)}));
- }catch(e){$("pickMsg").textContent=L.noServer}
+ }catch(e){if(e.status===401)signIn();else $("pickMsg").textContent=L.noServer}
 }
 async function load(key){
  if(run)return;
@@ -296,11 +298,19 @@ async function load(key){
   const sess=await api(`/api/people/${encodeURIComponent(key)}/today?date=${today()}`);
   applyLang(sess.person.language);$("pick").hidden=true;$("run").hidden=false;$("msg").textContent="";usePlan(sess);
  }catch(e){
+  if(e.status===401){signIn();return}
   if(e.status===404){store.del("person");pickScreen(e.message.includes("no plan")?L.noPlan:"")}
   else pickScreen(L.noServer);
  }
 }
-$("switch").addEventListener("click",()=>{if(run)pause();store.del("person");pickScreen()});
+async function signOut(){
+ try{const r=await fetch("/auth/logout",{method:"POST"});if(!r.ok)throw new Error(r.statusText)}
+ catch(e){$("msg").textContent=L.logoutFailed;return}
+ store.del("person");S=null;
+ $("run").hidden=true;$("pick").hidden=false;$("pickTitle").textContent="Morgentraining";$("pickMsg").textContent=L.signedOut;
+ $("people").innerHTML=`<button id="signin">${esc(L.signIn)}</button>`;$("signin").addEventListener("click",signIn);
+}
+$("switch").addEventListener("click",()=>{if(run)pause();if(ME){signOut();return}store.del("person");pickScreen()});
 $("go").addEventListener("click",()=>run?pause():start());
 $("skip").addEventListener("click",skip);
 $("back").addEventListener("click",back);
@@ -310,7 +320,12 @@ document.addEventListener("visibilitychange",()=>{
  if(run){keepAwake(true);tickLoop()}
  else if(S&&!finished&&i<0&&store.get("person",null))load(S.person.key); // a new day or a new plan version
 });
-const k=store.get("person",null);k?load(k):pickScreen();
+(async()=>{
+ // With a login the person is whoever signed in. Without one (404), or offline, the page asks.
+ try{ME=await api("/api/me");store.set("person",ME.key)}
+ catch(e){if(e.status===401){signIn();return}}
+ const k=store.get("person",null);k?load(k):pickScreen();
+})();
 }
 </script>
 </body>

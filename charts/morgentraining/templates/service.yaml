@@ -12,3 +12,8 @@ spec:
     - name: http
       port: {{ .Values.service.port }}
       targetPort: http
+    {{- if .Values.gatewayPort.enabled }}
+    - name: mcp-gateway
+      port: {{ .Values.gatewayPort.port }}
+      targetPort: mcp-gateway
+    {{- end }}
