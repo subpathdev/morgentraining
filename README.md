@@ -16,13 +16,13 @@ Open <http://127.0.0.1:8080>. On first start with an empty database, the plans a
 
 ## Login
 
-Set `MT_AUTH_MODE=oidc`. The service is the OpenID Connect client itself (authorization code with PKCE; a public client needs no secret), so no proxy is needed.
+Set `MT_AUTH_MODE=oidc`. The service is the OpenID Connect client itself (authorization code with PKCE), so no proxy is needed. Register it as a **confidential client** with PKCE and give the service its secret; the home cluster does this. A public client (PKCE only, no secret) works too, for example with the local fake provider.
 
 | Variable | Meaning |
 | :--- | :--- |
 | `MT_AUTH_MODE` | `none` (default) or `oidc` |
 | `MT_OIDC_ISSUER` | the identity provider |
-| `MT_OIDC_CLIENT_ID`, `MT_OIDC_CLIENT_SECRET` | the client; leave the secret empty for a public client |
+| `MT_OIDC_CLIENT_ID`, `MT_OIDC_CLIENT_SECRET` | the client and its secret (empty only for a public client) |
 | `MT_PUBLIC_URL` | where the page is reached; register `<it>/auth/callback` as callback URL |
 | `MT_OIDC_GROUP` | only members may sign in (default `private`) |
 | `MT_ACCOUNTS` | `person=subject,…`: which account is which existing person |

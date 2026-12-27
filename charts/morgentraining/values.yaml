@@ -28,7 +28,8 @@ auth:
     # e.g. https://id.example.org
     issuer: ""
     clientID: ""
-    # Empty for a public client (PKCE only). Else the Secret holding the client secret.
+    # Secret in the release namespace holding the client secret (confidential client
+    # with PKCE, recommended). Empty only for a public client.
     clientSecretName: ""
     clientSecretKey: client-secret
     # Where the page is reached; register <publicURL>/auth/callback as callback URL.

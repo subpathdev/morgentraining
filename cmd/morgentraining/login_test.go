@@ -25,7 +25,8 @@ const janSub = "11111111-aaaa-4bbb-8ccc-000000000001"
 // on a database that already has Jan's history from before the login.
 type loginService struct{ web, gateway, idp string }
 
-func startLogin(t *testing.T, accounts string) loginService {
+// A secret makes it a confidential client; without one it is a public client.
+func startLogin(t *testing.T, accounts string, secret ...string) loginService {
 	t.Helper()
 	ctx := context.Background()
 	db := filepath.Join(t.TempDir(), "login.db")
@@ -57,7 +58,8 @@ func startLogin(t *testing.T, accounts string) loginService {
 	old.Close()
 	_ = before.Close()
 
-	idp := fakeidp.New("morgentraining", "",
+	clientSecret := strings.Join(secret, "")
+	idp := fakeidp.New("morgentraining", clientSecret,
 		fakeidp.User{Sub: janSub, Name: "Jan", Groups: []string{"private"}},
 		fakeidp.User{Sub: "sub-mariana", Name: "Mariana", Groups: []string{"private"}},
 		fakeidp.User{Sub: "sub-work", Name: "Work", Groups: []string{"work"}})
@@ -66,7 +68,7 @@ func startLogin(t *testing.T, accounts string) loginService {
 	idp.Issuer = idpServer.URL
 
 	web := httptest.NewUnstartedServer(nil)
-	cfg.Login = &auth.Config{Issuer: idp.Issuer, ClientID: "morgentraining", PublicURL: "http://" + web.Listener.Addr().String(), Group: "private"}
+	cfg.Login = &auth.Config{Issuer: idp.Issuer, ClientID: "morgentraining", ClientSecret: clientSecret, PublicURL: "http://" + web.Listener.Addr().String(), Group: "private"}
 	cfg.Accounts = accounts
 	a, err := newApp(cfg)
 	if err != nil {
@@ -189,6 +191,13 @@ func TestLoginRefusals(t *testing.T) {
 	}
 	if code, _ := do(t, c, "GET", unlinked.web+"/api/me", ""); code != http.StatusUnauthorized {
 		t.Errorf("no session for a refused account: %d", code)
+	}
+}
+
+func TestLoginAsConfidentialClient(t *testing.T) {
+	s := startLogin(t, "jan="+janSub, "test-client-secret")
+	if _, code := s.signIn(t, janSub); code != http.StatusOK {
+		t.Fatalf("sign in with a client secret: %d", code)
 	}
 }
 
