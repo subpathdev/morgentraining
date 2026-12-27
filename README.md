@@ -2,7 +2,7 @@
 
 A short morning workout timer for the family: a sun ring that fills block by block, with tones, vibration, rests, and the screen kept on. Each person has their own plan and their own streak. One small Go service serves the page, a JSON API and an MCP endpoint, and keeps everything in a single SQLite file.
 
-It is meant for a home network. There is **no login**: anyone who can reach the page can pick any person, and anyone who can reach the API can add or change people and plans. Put it behind something that limits access (a LAN-only gateway, later an OIDC proxy).
+It is meant for a home network. With [login](#login) on, everybody signs in at your identity provider (OpenID Connect) and sees only their own person. Without it (the default) there is **no login**: anyone who can reach the service can pick any person and change people and plans, so put it behind something that limits access.
 
 ## Run locally
 
@@ -14,6 +14,47 @@ Open <http://127.0.0.1:8080>. On first start with an empty database, the plans a
 
 > The browser only keeps the screen on (Wake Lock API) on HTTPS pages or `localhost`. On a phone, serve it over HTTPS.
 
+## Login
+
+Set `MT_AUTH_MODE=oidc`. The service is the OpenID Connect client itself (authorization code with PKCE; a public client needs no secret), so no proxy is needed.
+
+| Variable | Meaning |
+| :--- | :--- |
+| `MT_AUTH_MODE` | `none` (default) or `oidc` |
+| `MT_OIDC_ISSUER` | the identity provider |
+| `MT_OIDC_CLIENT_ID`, `MT_OIDC_CLIENT_SECRET` | the client; leave the secret empty for a public client |
+| `MT_PUBLIC_URL` | where the page is reached; register `<it>/auth/callback` as callback URL |
+| `MT_OIDC_GROUP` | only members may sign in (default `private`) |
+| `MT_ACCOUNTS` | `person=subject,…`: which account is which existing person |
+| `MT_MCP_ADDR` | a second port with only `/mcp`, for gateways (below) |
+
+**Who is who.** An account is the subject (`sub`) of the ID token, which never changes, unlike a user name. A person has at most one account. For people who existed before the login, set `MT_ACCOUNTS` to their subject; it is applied at every start, does nothing when already done, and refuses (the service doesn't start) to move a person or an account. A new account that signs in gets a new person, but only when every existing person has an account: until then sign-in is refused, so nobody starts over and leaves their history behind.
+
+**What a signed-in person may do:** see and change their own person, record their own rounds, and read and change the plans and exercises, which everybody shares. `import` on the command line is not limited.
+
+Sessions last 30 days and are kept in the database (only a hash of the cookie). The group is checked at sign-in, so removing someone from the group takes effect when their session ends; delete the rows of the `session` table to end all of them now.
+
+**MCP clients** can't use the web login. A gateway checks their token and passes the subject on:
+
+```mermaid
+flowchart LR
+    client["Claude"] -->|token or key| gateway["gateway"]
+    gateway -->|"X-Authenticated-Subject"| port["/mcp on MT_MCP_ADDR"]
+    browser["browser"] -->|session cookie| web["page, /api, /mcp on MT_ADDR"]
+```
+
+The service trusts that header **only on the `MT_MCP_ADDR` port** and ignores it elsewhere. Whoever can connect to that port is any account, so only the gateways may reach it (NetworkPolicy), and the gateway must overwrite a header the client sent. An account that is no person yet gets a tool error asking it to sign in on the page once.
+
+To try the login on your machine, without a real provider:
+
+```bash
+go run ./cmd/fakeidp
+```
+
+```bash
+MT_AUTH_MODE=oidc MT_OIDC_ISSUER=http://127.0.0.1:9100 MT_OIDC_CLIENT_ID=morgentraining MT_PUBLIC_URL=http://127.0.0.1:8080 MT_ACCOUNTS=jan=local-jan go run ./cmd/morgentraining serve -addr 127.0.0.1:8080 -db morgentraining.db
+```
+
 ## Managing people and plans
 
 The page **Verwalten** (`/verwalten.html`, linked from the start page and next to "Wechseln") is for adding people and changing their name, language and plan, and for editing plans:
@@ -21,7 +62,7 @@ The page **Verwalten** (`/verwalten.html`, linked from the start page and next t
 - add exercises to the shared library
 - start a new plan from an existing one
 
-It talks to the server through the MCP tools at `/mcp` (see [MCP](#mcp)), not the REST API. Saving a changed plan creates a new version; saving without a change does nothing. Like the rest of the page it has no login: anyone who can reach it can change people and plans. Its labels are German; error messages from the server are English.
+It talks to the server through the MCP tools at `/mcp` (see [MCP](#mcp)), not the REST API. Saving a changed plan creates a new version; saving without a change does nothing. With login on it shows only your own person (plans are shared); without, anyone who can reach it can change people and plans. Its labels are German; error messages from the server are English.
 
 ## Plans
 
@@ -62,7 +103,7 @@ classDiagram
     Round "0..*" --> "1" PlanVersion
 ```
 
-Schema: [`internal/sqlite/schema.sql`](internal/sqlite/schema.sql).
+Schema: [`internal/sqlite/schema.sql`](internal/sqlite/schema.sql), and [`schema_v2.sql`](internal/sqlite/schema_v2.sql) for the login (a column for the person's account and the web sessions). An older database is upgraded at start; the upgrade only adds.
 
 ## API
 
@@ -80,7 +121,8 @@ go generate ./... && go test ./...
 
 | Method and path | What it does |
 | :--- | :--- |
-| `GET /api/people` | People to choose from |
+| `GET /api/me` | The signed-in person (`404` without login) |
+| `GET /api/people` | People to choose from (with login: only you) |
 | `PUT /api/people/{key}` | Add a person, or change their name, language or plan |
 | `GET /api/plans` | All plans with their newest version and length |
 | `GET /api/plans/{key}` | The newest version of a plan, in the form it is edited in |
@@ -93,7 +135,7 @@ If the server can't be reached when a round ends, the page keeps the round in th
 
 ## MCP
 
-The service is also an [MCP](https://modelcontextprotocol.io) server at `/mcp` (Streamable HTTP, JSON responses, sessions closed after an hour idle). It offers the same capabilities as the REST API as task-shaped tools, for Claude and other agents and for the Verwalten page. It is an experiment with MCP as a first-class transport: the Verwalten page uses only MCP, the training page still uses REST, and REST stays until a follow-up decision.
+The service is also an [MCP](https://modelcontextprotocol.io) server at `/mcp` (Streamable HTTP, JSON responses, stateless: every call is checked on its own). It offers the same capabilities as the REST API as task-shaped tools, for Claude and other agents and for the Verwalten page. It is an experiment with MCP as a first-class transport: the Verwalten page uses only MCP, the training page still uses REST, and REST stays until a follow-up decision.
 
 | Tool | What it does |
 | :--- | :--- |
@@ -113,7 +155,7 @@ The contract is [`api/mcp-tools.json`](api/mcp-tools.json), the `tools/list` res
 go test ./internal/mcpapi -run TestToolsMatchSnapshot -update
 ```
 
-The server checks every input against the tool's input schema and every output against its output schema. A broken rule or an unknown key is a tool error (`isError: true`) with the same message the REST API gives; other failures are logged and reported as `internal error`. Each call is logged with its tool name and duration. Browser requests from other origins are refused.
+The server checks every input against the tool's input schema and every output against its output schema. A broken rule or an unknown key is a tool error (`isError: true`) with the same message the REST API gives; other failures are logged and reported as `internal error`. Each call is logged with its tool name and duration. Browser requests from other origins are refused. With login on, `/mcp` needs the session cookie; other clients go through a gateway ([Login](#login)).
 
 Try it with [MCP Inspector](https://github.com/modelcontextprotocol/inspector) (transport "Streamable HTTP", URL `http://127.0.0.1:8080/mcp`):
 
@@ -129,6 +171,9 @@ flowchart LR
     main --> sqlite
     main --> importer
     main --> mcpapi
+    main --> auth
+    auth["internal/auth"] -->|"Directory interface"| training
+    sqlite -->|"implements SessionStore"| auth
     mcpapi["internal/mcpapi"] -->|"Domain interface"| training
     importer["internal/importer"] -->|"PlanStore interface"| training
     importer --> planfile
@@ -142,12 +187,13 @@ flowchart LR
 | :--- | :--- |
 | [`internal/training`](internal/training) | The domain: people, versioned plans, rounds, streaks. Types such as `Date` and `StepKind`, the rules as plain functions, and `Service` with the use cases. It defines the `Repository` interface it needs (with `PlanCatalog` for reading plans composed in) and knows nothing about HTTP, YAML or SQL. |
 | [`internal/sqlite`](internal/sqlite) | `Open` returns a `sqlite.DB` interface (`training.Repository` plus `Backup` and `Close`); the implementation is unexported. Migrations, transactions, backup. Its own row and column types in `rows.go` define what is stored. |
+| [`internal/auth`](internal/auth) | Who is calling: the web login (OpenID Connect) with its sessions, and the gateway header. It puts the signed-in person into the request's context. `training.Restrict` then limits the use cases to that person. [`fakeidp`](internal/auth/fakeidp) is the provider for tests and [`cmd/fakeidp`](cmd/fakeidp). |
 | [`internal/planfile`](internal/planfile) | Reads the plan and people YAML files into domain values. Unknown fields are an error. |
 | [`internal/importer`](internal/importer) | Turns plan and people files into service calls, for the `import` command and for seeding an empty database. Depends on a small `PlanStore` interface. |
 | [`internal/httpapi`](internal/httpapi) | HTTP handlers. They depend only on the `Domain` interface (the small `Trainer`, `PeopleEditor` and `PlanEditor` interfaces composed) and map between domain and wire types. |
 | [`internal/httpapi/oapi`](internal/httpapi/oapi) | Generated from the spec. Not edited by hand. |
 | [`internal/mcpapi`](internal/mcpapi) | MCP tools over Streamable HTTP. Like `httpapi`, it depends only on its own `Domain` interface (`Trainer`, `PeopleEditor`, `PlanEditor`) and maps between domain and its own wire types (`wire.go`), whose JSON schemas are the published contract. |
-| [`cmd/morgentraining`](cmd/morgentraining) | Wiring: an `app` struct holds the parts, and `serve`, `import` and `backup` are its methods. `/mcp` goes to `mcpapi`, everything else to `httpapi`. |
+| [`cmd/morgentraining`](cmd/morgentraining) | Wiring: an `app` struct holds the parts, and `serve`, `import` and `backup` are its methods. `/mcp` goes to `mcpapi`, `/auth/` to `auth`, everything else to `httpapi`. |
 
 Two rules keep the layers independent:
 
@@ -163,7 +209,7 @@ docker build -t morgentraining .
 docker run -p 8080:8080 -v morgentraining:/data morgentraining
 ```
 
-Settings (environment): `MT_ADDR` (default `:8080`), `MT_DB` (`/data/morgentraining.db` in the image), `MT_TZ` (`Europe/Berlin`, used for "today" when the page doesn't send a date). The image runs as uid 65532, so the volume must be writable for that user.
+Settings (environment): `MT_ADDR` (default `:8080`), `MT_DB` (`/data/morgentraining.db` in the image), `MT_TZ` (`Europe/Berlin`, used for "today" when the page doesn't send a date), and those of the [login](#login). The image runs as uid 65532, so the volume must be writable for that user.
 
 Released images are on `ghcr.io/subpathdev/morgentraining:<version>`, and a Helm chart with the same version on `oci://ghcr.io/subpathdev/charts/morgentraining` ([`charts/morgentraining`](charts/morgentraining), settings in its [`values.yaml`](charts/morgentraining/values.yaml)). The chart runs one pod with the database on a volume that is kept when the release is uninstalled, a nightly backup into that volume (7 days, by weekday), and optionally an HTTPRoute and alerts.
 

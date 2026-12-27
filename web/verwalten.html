@@ -54,7 +54,7 @@ details summary{cursor:pointer;color:var(--soft);margin:8px 0}
     <h1>Verwalten</h1>
     <a href="./" class="soft">Zurück zum Training</a>
   </header>
-  <p class="soft">Ohne Anmeldung: Jeder im WLAN kann hier Personen und Pläne ändern. Ein gespeicherter Plan wird zur neuen Version; frühere Runden behalten ihre.</p>
+  <p class="soft" id="intro">Ohne Anmeldung: Jeder im WLAN kann hier Personen und Pläne ändern. Ein gespeicherter Plan wird zur neuen Version; frühere Runden behalten ihre.</p>
 
   <h2>Personen</h2>
   <div class="card">
@@ -331,6 +331,11 @@ window.addEventListener("beforeunload",e=>{if(dirty){e.preventDefault()}});
 
 (async()=>{
  try{
+  const me=await fetch("/api/me");
+  if(me.ok){
+   $("intro").textContent="Du änderst hier deine eigene Person. Pläne gelten für alle, die ihnen folgen. Ein gespeicherter Plan wird zur neuen Version; frühere Runden behalten ihre.";
+   $("addPerson").hidden=true;
+  }
   await loadPlans();await loadPeople();
   if(PLANS.length)await openPlan(new URLSearchParams(location.search).get("plan")||PLANS[0].key);
  }catch(e){say("peopleMsg","Server nicht erreichbar. Bist du im WLAN zu Hause?")}

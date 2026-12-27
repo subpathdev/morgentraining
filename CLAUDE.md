@@ -3,6 +3,7 @@
 Instructions for coding agents in **morgentraining**: the family morning-workout service (Go, page and API, SQLite with versioned plans, Helm chart in `charts/`).
 
 - Package map and the layering rules as applied here: README → **Code layout**. Keep it current.
+- Login and who may do what: README → **Login**. Every new use case a transport offers goes into `training.UseCases` and gets a rule in `training.Restrict`, or signed-in people could reach other people's data.
 - The API contract is `api/openapi.yaml`; change the spec first, then regenerate `internal/httpapi/oapi`.
 - The MCP contract is `api/mcp-tools.json` (the `tools/list` snapshot of `internal/mcpapi`). Change the wire types and tools, regenerate it with `go test ./internal/mcpapi -run TestToolsMatchSnapshot -update`, and review the diff like a spec change.
 - UI text is German (with English plan texts); everything technical is English.

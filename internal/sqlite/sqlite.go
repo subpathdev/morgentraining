@@ -14,16 +14,21 @@ import (
 
 	_ "modernc.org/sqlite" // pure-Go driver, no CGO
 
+	"github.com/subpathdev/morgentraining/internal/auth"
 	"github.com/subpathdev/morgentraining/internal/training"
 )
 
 //go:embed schema.sql
 var schemaV1 string
 
+//go:embed schema_v2.sql
+var schemaV2 string
+
 // DB is an open database: the storage the domain needs plus what operations need.
 // The implementation is unexported; Open returns it as a DB.
 type DB interface {
 	training.Repository
+	auth.SessionStore
 
 	// Backup writes a consistent copy of the database to target, which must not exist yet.
 	Backup(ctx context.Context, target string) error
@@ -60,23 +65,34 @@ func (d *db) Backup(ctx context.Context, target string) error {
 	return err
 }
 
+// migrate applies the schema steps the database doesn't have yet, each in its
+// own transaction together with its version number.
 func migrate(conn *sql.DB) error {
 	var v int
 	if err := conn.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
 		return err
 	}
-	if v >= 1 {
-		return nil
+	for i, step := range []string{schemaV1, schemaV2} {
+		if version := i + 1; v < version {
+			if err := apply(conn, step, version); err != nil {
+				return fmt.Errorf("apply schema v%d: %w", version, err)
+			}
+		}
 	}
+	return nil
+}
+
+func apply(conn *sql.DB, step string, version int) error {
 	tx, err := conn.Begin()
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(schemaV1); err != nil {
-		return fmt.Errorf("apply schema v1: %w", err)
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
+	if _, err := tx.Exec(step); err != nil {
+		return err
 	}
-	if _, err := tx.Exec("PRAGMA user_version = 1"); err != nil {
+	// PRAGMA takes no parameters; version is our own loop counter.
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
 		return err
 	}
 	return tx.Commit()

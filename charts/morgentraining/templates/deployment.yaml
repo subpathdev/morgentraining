@@ -33,9 +33,42 @@ spec:
               value: /data/morgentraining.db
             - name: MT_TZ
               value: {{ .Values.timeZone | quote }}
+            {{- if eq .Values.auth.mode "oidc" }}
+            {{- with .Values.auth.oidc }}
+            - name: MT_AUTH_MODE
+              value: oidc
+            - name: MT_OIDC_ISSUER
+              value: {{ .issuer | quote }}
+            - name: MT_OIDC_CLIENT_ID
+              value: {{ .clientID | quote }}
+            - name: MT_PUBLIC_URL
+              value: {{ .publicURL | quote }}
+            - name: MT_OIDC_GROUP
+              value: {{ .group | quote }}
+            {{- if .clientSecretName }}
+            - name: MT_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .clientSecretName | quote }}
+                  key: {{ .clientSecretKey | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.auth.accounts }}
+            - name: MT_ACCOUNTS
+              value: {{ $sep := "" }}"{{ range $person, $subject := . }}{{ $sep }}{{ $person }}={{ $subject }}{{ $sep = "," }}{{ end }}"
+            {{- end }}
+            {{- if .Values.gatewayPort.enabled }}
+            - name: MT_MCP_ADDR
+              value: ":{{ .Values.gatewayPort.port }}"
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080
+            {{- if .Values.gatewayPort.enabled }}
+            - name: mcp-gateway
+              containerPort: {{ .Values.gatewayPort.port }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
